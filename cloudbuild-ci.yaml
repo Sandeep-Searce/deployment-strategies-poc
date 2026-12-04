@@ -26,12 +26,14 @@ steps:
     echo "Promoting $$IMG@$$DIGEST"
 
     for ENV in dev staging; do
+      echo "STEP: deploying to $$ENV"
       gcloud run deploy myapp-$$ENV --region ${_REGION} --image $$IMG@$$DIGEST
       URL=$$(gcloud run services describe myapp-$$ENV --region ${_REGION} --format='value(status.url)')
-      curl -sf $$URL/ > /dev/null && echo "$$ENV smoke test passed"
+      curl -sf $$URL/ > /dev/null
+      echo "$$ENV smoke test passed"
     done
 
-    # Record that this exact digest passed staging
+    echo "STEP: tagging $$DIGEST as staging-passed"
     gcloud artifacts docker tags add $$IMG@$$DIGEST $$IMG:staging-passed
 
 - id: request-prod-approval
