@@ -33,3 +33,10 @@ steps:
 
     # Record that this exact digest passed staging
     gcloud artifacts docker tags add $$IMG@$$DIGEST $$IMG:staging-passed
+
+- id: request-prod-approval
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk
+  entrypoint: bash
+  args:
+  - -c
+  - gcloud builds triggers run prod-release --branch=main --region=${_REGION}
