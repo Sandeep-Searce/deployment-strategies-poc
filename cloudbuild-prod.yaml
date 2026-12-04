@@ -2,7 +2,7 @@ substitutions:
   _REGION: asia-south1
   _REPO: deployment-repo
   _SERVICE: myapp-prod
-  _FAIL_PERCENT: '0'
+  _FAIL_PERCENT: '0'      # set to 40 only for the rollback demo
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -17,16 +17,25 @@ steps:
   - |
     set -e
     IMG=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/myapp
+
+    # Use the Python that gcloud itself runs on (plain python3 may not be on PATH)
+    PY=$$(gcloud info --format='value(basic.python_location)')
+    [ -x "$$PY" ] || PY=python3
+
+    echo "STEP: resolving digest"
     DIGEST=$$(gcloud artifacts docker images describe $$IMG:staging-passed --format='value(image_summary.digest)')
+    echo "Releasing $$IMG@$$DIGEST"
 
-    # rollback target = revision currently serving the most traffic
-    PREV=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format=json | python3 -c "import sys,json; t=json.load(sys.stdin)['status']['traffic']; print(max(t,key=lambda x:x.get('percent',0))['revisionName'])")
+    echo "STEP: finding rollback target"
+    PREV=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format=json | $$PY -c "import sys,json; t=json.load(sys.stdin)['status']['traffic']; print(max(t,key=lambda x:x.get('percent',0))['revisionName'])")
+    echo "Rollback target: $$PREV"
 
-    # new revision, zero traffic, private test URL
+    echo "STEP: deploying new revision with zero traffic"
     gcloud run deploy ${_SERVICE} --region ${_REGION} --image $$IMG@$$DIGEST \
       --no-traffic --tag canary --set-env-vars FAIL_PERCENT=${_FAIL_PERCENT}
     NEW=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format='value(status.latestCreatedRevisionName)')
-    CANARY_URL=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format='value(status.url)' | sed 's#https://#https://canary---#')
+    CANARY_URL=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format=json | $$PY -c "import sys,json; t=json.load(sys.stdin)['status']['traffic']; print([x for x in t if x.get('tag')=='canary'][0]['url'])")
+    echo "New revision: $$NEW   Test URL: $$CANARY_URL"
 
     check() {
       BAD=0
@@ -45,11 +54,13 @@ steps:
     }
 
     for PCT in 10 50; do
+      echo "STEP: shifting $$PCT% to $$NEW"
       gcloud run services update-traffic ${_SERVICE} --region ${_REGION} --to-revisions=$$NEW=$$PCT,$$PREV=$$((100-PCT))
       sleep 60
       check || rollback
     done
 
+    echo "STEP: shifting 100% to $$NEW"
     gcloud run services update-traffic ${_SERVICE} --region ${_REGION} --to-revisions=$$NEW=100
     sleep 30
     check || rollback
