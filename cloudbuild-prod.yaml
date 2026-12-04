@@ -1,0 +1,56 @@
+substitutions:
+  _REGION: asia-south1
+  _REPO: deployment-repo
+  _SERVICE: myapp-prod
+  _FAIL_PERCENT: '0'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1800s
+
+steps:
+- id: canary-release
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk
+  entrypoint: bash
+  args:
+  - -c
+  - |
+    set -e
+    IMG=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/myapp
+    DIGEST=$$(gcloud artifacts docker images describe $$IMG:staging-passed --format='value(image_summary.digest)')
+
+    # rollback target = revision currently serving the most traffic
+    PREV=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format=json | python3 -c "import sys,json; t=json.load(sys.stdin)['status']['traffic']; print(max(t,key=lambda x:x.get('percent',0))['revisionName'])")
+
+    # new revision, zero traffic, private test URL
+    gcloud run deploy ${_SERVICE} --region ${_REGION} --image $$IMG@$$DIGEST \
+      --no-traffic --tag canary --set-env-vars FAIL_PERCENT=${_FAIL_PERCENT}
+    NEW=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format='value(status.latestCreatedRevisionName)')
+    CANARY_URL=$$(gcloud run services describe ${_SERVICE} --region ${_REGION} --format='value(status.url)' | sed 's#https://#https://canary---#')
+
+    check() {
+      BAD=0
+      for i in $$(seq 1 40); do
+        CODE=$$(curl -s -o /dev/null -w '%{http_code}' $$CANARY_URL/ || echo 000)
+        if [ "$$CODE" = "000" ] || [ "$$CODE" -ge 500 ]; then BAD=$$((BAD+1)); fi
+      done
+      echo "Canary error rate: $$((BAD*100/40))% ($$BAD of 40 failed)"
+      [ $$((BAD*100/40)) -le 5 ]
+    }
+
+    rollback() {
+      echo "ERROR RATE TOO HIGH. ROLLING BACK to $$PREV"
+      gcloud run services update-traffic ${_SERVICE} --region ${_REGION} --to-revisions=$$PREV=100
+      exit 1
+    }
+
+    for PCT in 10 50; do
+      gcloud run services update-traffic ${_SERVICE} --region ${_REGION} --to-revisions=$$NEW=$$PCT,$$PREV=$$((100-PCT))
+      sleep 60
+      check || rollback
+    done
+
+    gcloud run services update-traffic ${_SERVICE} --region ${_REGION} --to-revisions=$$NEW=100
+    sleep 30
+    check || rollback
+    echo "Release complete: $$NEW at 100%"
