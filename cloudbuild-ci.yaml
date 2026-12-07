@@ -14,7 +14,7 @@ steps:
   name: gcr.io/cloud-builders/docker
   args: ['push','${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/myapp:$SHORT_SHA']
 
-- id: promote-to-dev-and-staging
+- id: promote-to-dev
   name: gcr.io/google.com/cloudsdktool/cloud-sdk
   entrypoint: bash
   args:
@@ -23,22 +23,19 @@ steps:
     set -e
     IMG=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/myapp
     DIGEST=$$(gcloud artifacts docker images describe $$IMG:$SHORT_SHA --format='value(image_summary.digest)')
-    echo "Promoting $$IMG@$$DIGEST"
+    echo "Promoting $$IMG@$$DIGEST to dev"
 
-    for ENV in dev staging; do
-      echo "STEP: deploying to $$ENV"
-      gcloud run deploy myapp-$$ENV --region ${_REGION} --image $$IMG@$$DIGEST
-      URL=$$(gcloud run services describe myapp-$$ENV --region ${_REGION} --format='value(status.url)')
-      curl -sf $$URL/ > /dev/null
-      echo "$$ENV smoke test passed"
-    done
+    gcloud run deploy myapp-dev --region ${_REGION} --image $$IMG@$$DIGEST
+    URL=$$(gcloud run services describe myapp-dev --region ${_REGION} --format='value(status.url)')
+    curl -sf $$URL/ > /dev/null
+    echo "dev smoke test passed"
 
-    echo "STEP: tagging $$DIGEST as staging-passed"
-    gcloud artifacts docker tags add $$IMG@$$DIGEST $$IMG:staging-passed
+    echo "STEP: tagging $$DIGEST as dev-passed"
+    gcloud artifacts docker tags add $$IMG@$$DIGEST $$IMG:dev-passed
 
-- id: request-prod-approval
+- id: request-staging-approval
   name: gcr.io/google.com/cloudsdktool/cloud-sdk
   entrypoint: bash
   args:
   - -c
-  - gcloud builds triggers run prod-release --branch=main --region=${_REGION}
+  - gcloud builds triggers run staging-release --branch=main --region=${_REGION}
