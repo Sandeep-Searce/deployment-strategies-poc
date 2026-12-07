@@ -1,0 +1,33 @@
+substitutions:
+  _REGION: asia-south1
+  _REPO: deployment-repo
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+- id: promote-to-staging
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk
+  entrypoint: bash
+  args:
+  - -c
+  - |
+    set -e
+    IMG=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/myapp
+    DIGEST=$$(gcloud artifacts docker images describe $$IMG:dev-passed --format='value(image_summary.digest)')
+    echo "Promoting $$IMG@$$DIGEST to staging"
+
+    gcloud run deploy myapp-staging --region ${_REGION} --image $$IMG@$$DIGEST
+    URL=$$(gcloud run services describe myapp-staging --region ${_REGION} --format='value(status.url)')
+    curl -sf $$URL/ > /dev/null
+    echo "staging smoke test passed"
+
+    echo "STEP: tagging $$DIGEST as staging-passed"
+    gcloud artifacts docker tags add $$IMG@$$DIGEST $$IMG:staging-passed
+
+- id: request-prod-approval
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk
+  entrypoint: bash
+  args:
+  - -c
+  - gcloud builds triggers run prod-release --branch=main --region=${_REGION}
